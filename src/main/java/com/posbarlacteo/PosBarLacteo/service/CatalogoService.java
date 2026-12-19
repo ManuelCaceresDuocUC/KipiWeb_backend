@@ -1,0 +1,337 @@
+package com.posbarlacteo.PosBarLacteo.service;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestTemplate;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.posbarlacteo.PosBarLacteo.dto.ImportarProductosRequest;
+import com.posbarlacteo.PosBarLacteo.dto.ImportarProductosRequest.Fila;
+import com.posbarlacteo.PosBarLacteo.exception.NegocioException;
+import com.posbarlacteo.PosBarLacteo.model.CatalogoGlobal;
+import com.posbarlacteo.PosBarLacteo.model.Producto;
+import com.posbarlacteo.PosBarLacteo.repository.CatalogoGlobalRepository;
+import com.posbarlacteo.PosBarLacteo.repository.ProductoRepository;
+import com.posbarlacteo.PosBarLacteo.security.AuthPrincipal;
+
+/**
+ * Catálogo global de productos (datos de referencia) y su cruce con los productos de cada empresa.
+ *
+ * Qué es de quién:
+ *  - catalogo_global: compartido, solo lectura para las empresas (código, nombre, marca, contenido).
+ *  - pos_productos: de cada empresa (su precio, costo, categoría, activo).
+ *  - inventario_sucursal: stock por sucursal.
+ * El "cruce" es unir ambos por código de barras, siempre filtrando por la empresa del usuario.
+ */
+@Service
+public class CatalogoService {
+
+    private static final Logger log = LoggerFactory.getLogger(CatalogoService.class);
+    private static final int MAX_RESULTADOS = 20;
+    private static final long CACHE_NEGATIVA_MS = 6L * 60 * 60 * 1000;
+    private static final String URL_OFF =
+            "https://world.openfoodfacts.org/api/v2/product/%s.json?fields=code,product_name,product_name_es,generic_name,brands,quantity,categories";
+
+    private final CatalogoGlobalRepository catalogo;
+    private final ProductoRepository productos;
+    private final ProductoImportService importService;
+    private final ObjectMapper json = new ObjectMapper();
+    private final RestTemplate http;
+    private final String userAgent;
+    private final boolean consultarOff;
+    /** Códigos que Open Food Facts no conoce: evita volver a preguntar en cada escaneo. */
+    private final Map<String, Long> noEncontrados = new ConcurrentHashMap<>();
+
+    public CatalogoService(CatalogoGlobalRepository catalogo, ProductoRepository productos,
+                           ProductoImportService importService,
+                           @Value("${app.catalogo.off-habilitado:true}") boolean consultarOff,
+                           @Value("${app.catalogo.user-agent:KIPIPOS/1.0 (https://www.kipipos.cl)}") String userAgent) {
+        this.catalogo = catalogo;
+        this.productos = productos;
+        this.importService = importService;
+        this.consultarOff = consultarOff;
+        this.userAgent = userAgent;
+        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(2500);
+        f.setReadTimeout(3500);
+        this.http = new RestTemplate(f);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Consultas (cruce con la empresa del usuario)
+    // ------------------------------------------------------------------------------------------
+
+    /** Un código: el dato del catálogo (si existe) y el producto de la empresa con ese código (si lo tiene). */
+    public Map<String, Object> porCodigo(AuthPrincipal p, String codigoCrudo) {
+        String codigo = limpiarCodigo(codigoCrudo);
+        Producto propio = codigo.isEmpty() ? null
+                : productos.findByCodigoBarrasAndEmpresaId(codigo, p.empresaId()).orElse(null);
+        CatalogoGlobal ref = codigo.isEmpty() ? null : buscarOConsultar(codigo);
+        return armar(ref, propio, codigo);
+    }
+
+    /** Búsqueda por nombre/marca (o por prefijo de código si son solo dígitos), cruzada con la empresa. */
+    public List<Map<String, Object>> buscar(AuthPrincipal p, String consulta) {
+        String q = consulta == null ? "" : consulta.trim();
+        if (q.length() < 2) return List.of();
+        List<CatalogoGlobal> encontrados;
+        if (q.matches("\\d{4,}")) {
+            encontrados = catalogo.findByCodigoBarrasStartingWith(q, PageRequest.of(0, MAX_RESULTADOS));
+        } else {
+            String[] palabras = q.toLowerCase(Locale.ROOT).split("\\s+");
+            // La primera palabra filtra en la base; las demás, en memoria (todas deben aparecer)
+            List<CatalogoGlobal> candidatos = catalogo.buscar(palabras[0], PageRequest.of(0, 300));
+            encontrados = candidatos.stream().filter(c -> {
+                String texto = (nz(c.getNombre()) + " " + nz(c.getMarca())).toLowerCase(Locale.ROOT);
+                for (int i = 1; i < palabras.length; i++) if (!texto.contains(palabras[i])) return false;
+                return true;
+            }).limit(MAX_RESULTADOS).collect(Collectors.toList());
+        }
+        Map<String, Producto> propios = propiosPorCodigo(p.empresaId(),
+                encontrados.stream().map(CatalogoGlobal::getCodigoBarras).collect(Collectors.toList()));
+        List<Map<String, Object>> salida = new ArrayList<>();
+        for (CatalogoGlobal c : encontrados) salida.add(armar(c, propios.get(c.getCodigoBarras()), c.getCodigoBarras()));
+        return salida;
+    }
+
+    private Map<String, Producto> propiosPorCodigo(Long empresaId, List<String> codigos) {
+        Map<String, Producto> r = new HashMap<>();
+        if (codigos.isEmpty()) return r;
+        for (Producto pr : productos.findByEmpresaIdAndCodigoBarrasIn(empresaId, codigos)) r.put(pr.getCodigoBarras(), pr);
+        return r;
+    }
+
+    private Map<String, Object> armar(CatalogoGlobal ref, Producto propio, String codigo) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("codigo", ref != null ? ref.getCodigoBarras() : codigo);
+        if (ref != null) {
+            Map<String, Object> c = new LinkedHashMap<>();
+            c.put("nombre", ref.getNombre());
+            c.put("marca", ref.getMarca());
+            c.put("cantidad", ref.getCantidad());
+            c.put("categoria", ref.getCategoria());
+            c.put("fuente", ref.getFuente());
+            c.put("descripcionSugerida", descripcionSugerida(ref));
+            m.put("catalogo", c);
+        } else {
+            m.put("catalogo", null);
+        }
+        if (propio != null) {
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("id", propio.getId());
+            e.put("descripcion", propio.getDescripcion());
+            e.put("precio", propio.getPrecio());
+            e.put("costo", propio.getCosto());
+            e.put("activo", Boolean.TRUE.equals(propio.getActivo()));
+            m.put("producto", e);
+        } else {
+            m.put("producto", null);
+        }
+        m.put("enMiInventario", propio != null && Boolean.TRUE.equals(propio.getActivo()));
+        return m;
+    }
+
+    /** "Papas Fritas Lays" + "140 g" → "Papas Fritas Lays 140 g" (sin repetir el contenido si ya viene en el nombre). */
+    static String descripcionSugerida(CatalogoGlobal c) {
+        String nombre = nz(c.getNombre()).trim();
+        String marca = nz(c.getMarca()).trim();
+        if (!marca.isEmpty()) {
+            String primeraMarca = marca.split(",")[0].trim();
+            if (!primeraMarca.isEmpty() && !nombre.toLowerCase(Locale.ROOT).contains(primeraMarca.toLowerCase(Locale.ROOT))) {
+                nombre = nombre + " " + primeraMarca;
+            }
+        }
+        String cant = nz(c.getCantidad()).trim();
+        if (!cant.isEmpty() && !nombre.toLowerCase(Locale.ROOT).contains(cant.toLowerCase(Locale.ROOT))) nombre = nombre + " " + cant;
+        return nombre.length() > 150 ? nombre.substring(0, 150).trim() : nombre;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Agregar a la empresa (usa el importador: mismas validaciones, código, stock inicial y categoría)
+    // ------------------------------------------------------------------------------------------
+
+    /** Crea (o actualiza) el producto de la empresa con los datos del catálogo + el precio que ponga la empresa. */
+    @Transactional
+    public Map<String, Object> agregarAMiInventario(AuthPrincipal p, Map<String, Object> cuerpo) {
+        String codigo = limpiarCodigo(texto(cuerpo.get("codigo")));
+        if (codigo.isEmpty()) throw new NegocioException("Falta el código de barras.");
+        Double precio = numero(cuerpo.get("precio"));
+        if (precio == null || precio <= 0) throw new NegocioException("Indica el precio de venta.");
+
+        String descripcion = texto(cuerpo.get("descripcion")).trim();
+        if (descripcion.isEmpty()) {
+            CatalogoGlobal ref = buscarOConsultar(codigo);
+            if (ref == null) throw new NegocioException("Ese código no está en el catálogo: agrégalo con su nombre.");
+            descripcion = descripcionSugerida(ref);
+        }
+
+        Fila f = new Fila();
+        f.setFila(1);
+        f.setCodigoBarras(codigo);
+        f.setDescripcion(descripcion);
+        f.setPrecio(precio);
+        f.setCosto(numero(cuerpo.get("costo")));
+        f.setStock(numero(cuerpo.get("stock")));
+        f.setCategoria(texto(cuerpo.get("categoria")));
+        f.setEsInsumo(Boolean.TRUE.equals(cuerpo.get("esInsumo")));
+
+        ImportarProductosRequest req = new ImportarProductosRequest();
+        req.setActualizarExistentes(true);
+        req.setFilas(List.of(f));
+        Map<String, Object> res = importService.importar(p, req);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> filas = (List<Map<String, Object>>) res.get("filas");
+        Map<String, Object> fila = filas.get(0);
+        if ("ERROR".equals(fila.get("estado"))) throw new NegocioException(String.valueOf(fila.get("mensaje")));
+        return Map.of("estado", fila.get("estado"), "mensaje", fila.get("mensaje"), "codigo", fila.get("codigo"));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Catálogo: lectura local, con consulta puntual a Open Food Facts cuando no está
+    // ------------------------------------------------------------------------------------------
+
+    private CatalogoGlobal buscarOConsultar(String codigo) {
+        Optional<CatalogoGlobal> local = catalogo.findById(codigo);
+        if (local.isPresent()) return local.get();
+        if (!consultarOff || !esGtin(codigo)) return null;
+        Long vistoEn = noEncontrados.get(codigo);
+        if (vistoEn != null && System.currentTimeMillis() - vistoEn < CACHE_NEGATIVA_MS) return null;
+        CatalogoGlobal nuevo = consultarOpenFoodFacts(codigo);
+        if (nuevo == null) {
+            if (noEncontrados.size() > 5000) noEncontrados.clear();
+            noEncontrados.put(codigo, System.currentTimeMillis());
+            return null;
+        }
+        return catalogo.save(nuevo);
+    }
+
+    /** 1 llamada = 1 escaneo real de un usuario (condición de uso de Open Food Facts). */
+    private CatalogoGlobal consultarOpenFoodFacts(String codigo) {
+        try {
+            HttpHeaders h = new HttpHeaders();
+            h.set(HttpHeaders.USER_AGENT, userAgent);
+            String cuerpo = http.exchange(String.format(URL_OFF, codigo), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+            if (cuerpo == null) return null;
+            JsonNode raiz = json.readTree(cuerpo);
+            if (raiz.path("status").asInt(0) != 1) return null;
+            JsonNode pr = raiz.path("product");
+            String nombre = primero(pr.path("product_name_es").asText(""), pr.path("product_name").asText(""), pr.path("generic_name").asText(""));
+            if (nombre.isBlank()) return null;
+            CatalogoGlobal c = new CatalogoGlobal();
+            c.setCodigoBarras(codigo);
+            c.setNombre(recortar(nombre, 255));
+            c.setMarca(recortar(pr.path("brands").asText(""), 120));
+            c.setCantidad(recortar(pr.path("quantity").asText(""), 60));
+            c.setCategoria(recortar(pr.path("categories").asText(""), 255));
+            c.setFuente(CatalogoGlobal.FUENTE_OFF);
+            return c;
+        } catch (Exception e) {
+            // Sin internet o servicio caído: el POS sigue funcionando, solo sin sugerencia
+            log.warn("No se pudo consultar Open Food Facts para {}: {}", codigo, e.getMessage());
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Carga masiva (la hace el dueño de KIPIPOS con el archivo filtrado por scripts/filtrar_off_chile.py)
+    // ------------------------------------------------------------------------------------------
+
+    /**
+     * TSV con encabezado: codigo, nombre, marca, cantidad, categoria. Inserta lo nuevo y actualiza lo que viene de
+     * Open Food Facts; no pisa datos de otras fuentes.
+     */
+    @Transactional
+    public Map<String, Object> importarTsv(InputStream entrada) throws IOException {
+        int nuevos = 0, actualizados = 0, omitidos = 0;
+        List<CatalogoGlobal> lote = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(entrada, StandardCharsets.UTF_8))) {
+            String linea = r.readLine();
+            if (linea == null) throw new NegocioException("El archivo está vacío.");
+            List<String> cab = List.of(linea.replace("\uFEFF", "").toLowerCase(Locale.ROOT).split("\t", -1));
+            int iCod = cab.indexOf("codigo"), iNom = cab.indexOf("nombre"), iMar = cab.indexOf("marca"),
+                iCan = cab.indexOf("cantidad"), iCat = cab.indexOf("categoria");
+            if (iCod < 0 || iNom < 0) throw new NegocioException("El encabezado debe incluir al menos: codigo, nombre.");
+            while ((linea = r.readLine()) != null) {
+                String[] c = linea.split("\t", -1);
+                String codigo = limpiarCodigo(celda(c, iCod));
+                String nombre = celda(c, iNom).trim();
+                if (!esGtin(codigo) || nombre.isEmpty()) { omitidos++; continue; }
+                Optional<CatalogoGlobal> existente = catalogo.findById(codigo);
+                if (existente.isPresent() && !CatalogoGlobal.FUENTE_OFF.equals(existente.get().getFuente())) { omitidos++; continue; }
+                CatalogoGlobal e = existente.orElseGet(CatalogoGlobal::new);
+                if (existente.isPresent()) actualizados++; else nuevos++;
+                e.setCodigoBarras(codigo);
+                e.setNombre(recortar(nombre, 255));
+                e.setMarca(recortar(celda(c, iMar), 120));
+                e.setCantidad(recortar(celda(c, iCan), 60));
+                e.setCategoria(recortar(celda(c, iCat), 255));
+                e.setFuente(CatalogoGlobal.FUENTE_OFF);
+                e.setActualizado(LocalDateTime.now());
+                lote.add(e);
+                if (lote.size() >= 500) { catalogo.saveAll(lote); lote.clear(); }
+            }
+        }
+        if (!lote.isEmpty()) catalogo.saveAll(lote);
+        noEncontrados.clear();
+        return Map.of("nuevos", nuevos, "actualizados", actualizados, "omitidos", omitidos, "total", catalogo.count());
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Utilidades
+    // ------------------------------------------------------------------------------------------
+
+    /** GTIN-8/12/13/14 (solo dígitos). Los códigos internos de KIPI (EAN-13 que empieza con 29) no son del catálogo. */
+    static boolean esGtin(String c) {
+        return c != null && c.matches("\\d{8}|\\d{12,14}") && !(c.length() == 13 && c.startsWith("29"));
+    }
+
+    private static String limpiarCodigo(String c) {
+        return c == null ? "" : c.trim().replaceAll("\\s+", "");
+    }
+
+    private static String celda(String[] c, int i) { return i >= 0 && i < c.length ? c[i] : ""; }
+    private static String nz(String s) { return s == null ? "" : s; }
+    private static String texto(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    private static String primero(String... valores) {
+        for (String v : valores) if (v != null && !v.isBlank()) return v.trim();
+        return "";
+    }
+
+    private static String recortar(String s, int max) {
+        String t = s == null ? "" : s.trim();
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    private static Double numero(Object o) {
+        if (o == null || String.valueOf(o).isBlank()) return null;
+        if (o instanceof Number n) return n.doubleValue();
+        try { return Double.parseDouble(String.valueOf(o).trim().replace(",", ".")); }
+        catch (NumberFormatException e) { throw new NegocioException("\"" + o + "\" no es un número válido."); }
+    }
+}
