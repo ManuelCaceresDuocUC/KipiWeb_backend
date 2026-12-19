@@ -41,6 +41,10 @@ public class CatalogoGlobal {
     @Column(length = 255)
     private String categoria;
 
+    /** Dirección de la foto del frente del producto (se muestra desde el servidor de origen; no se copia). */
+    @Column(name = "imagen_url", length = 500)
+    private String imagenUrl;
+
     @Column(nullable = false, length = 20)
     private String fuente = FUENTE_OFF;
 
