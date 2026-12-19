@@ -95,6 +95,11 @@ public class CatalogoService {
         return armar(ref, propio, codigo);
     }
 
+    /** Nombre sugerido solo desde el catálogo local (sin consultar Open Food Facts); null si no está. */
+    public String descripcionLocal(String codigo) {
+        return catalogo.findById(limpiarCodigo(codigo)).map(CatalogoService::descripcionSugerida).orElse(null);
+    }
+
     /** Búsqueda por nombre/marca (o por prefijo de código si son solo dígitos), cruzada con la empresa. */
     public List<Map<String, Object>> buscar(AuthPrincipal p, String consulta) {
         String q = consulta == null ? "" : consulta.trim();

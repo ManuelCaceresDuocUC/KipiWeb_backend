@@ -65,6 +65,7 @@ public class VentaService {
     private final InventarioService inventarioService;
     private final AuditoriaService auditoria;
     private final PagoVentaRepository pagoVentaRepository;
+    private final com.posbarlacteo.PosBarLacteo.repository.AvisoProductoRepository avisoRepository;
 
     public VentaService(ProductoRepository productoRepository, RecetaRepository recetaRepository,
                         VentaRepository ventaRepository, TurnoCajaRepository turnoCajaRepository,
@@ -72,7 +73,8 @@ public class VentaService {
                         CuentaClienteService cuentaClienteService,
                         MovimientoCajaRepository movimientoCajaRepository,
                         InventarioService inventarioService, AuditoriaService auditoria,
-                        PagoVentaRepository pagoVentaRepository) {
+                        PagoVentaRepository pagoVentaRepository,
+                        com.posbarlacteo.PosBarLacteo.repository.AvisoProductoRepository avisoRepository) {
         this.productoRepository = productoRepository;
         this.recetaRepository = recetaRepository;
         this.ventaRepository = ventaRepository;
@@ -84,6 +86,7 @@ public class VentaService {
         this.inventarioService = inventarioService;
         this.auditoria = auditoria;
         this.pagoVentaRepository = pagoVentaRepository;
+        this.avisoRepository = avisoRepository;
     }
 
     /** Venta ya registrada con esa clave (reintento del mismo cobro), si existe. */
@@ -136,6 +139,8 @@ public class VentaService {
             throw new NegocioException("Indica el N° que lleva el vale de papel.");
         }
         List<String> diferenciasPrecio = new ArrayList<>();
+        // Códigos escaneados sin registrar que se cobraron solo por monto (código -> monto): generan un aviso al administrador
+        Map<String, Double> sinRegistrar = new java.util.LinkedHashMap<>();
         if (diferida) {
             venta.setDiferida(true);
             venta.setOcurridaEn(parsearOcurrencia(req.getOcurrioEn()));
@@ -182,9 +187,13 @@ public class VentaService {
                 throw new NegocioException("\"" + producto.getDescripcion() + "\" es un insumo y no se vende directamente.");
             }
 
-            // Qué se consume realmente: el producto, o sus insumos si tiene receta
-            List<Receta> ingredientes = recetaRepository.findByProductoPrincipalId(producto.getId());
-            if (ingredientes.isEmpty()) {
+            final boolean montoLibre = Boolean.TRUE.equals(producto.getMontoLibre());
+
+            // Qué se consume realmente: el producto, o sus insumos si tiene receta (la venta de solo monto no mueve stock)
+            List<Receta> ingredientes = montoLibre ? List.of() : recetaRepository.findByProductoPrincipalId(producto.getId());
+            if (montoLibre) {
+                // sin stock que descontar
+            } else if (ingredientes.isEmpty()) {
                 consumo.merge(producto.getId(), cantidad, Double::sum);
                 nombres.put(producto.getId(), producto.getDescripcion());
             } else {
@@ -199,7 +208,19 @@ public class VentaService {
             detalle.setProducto(producto);
             detalle.setCantidad(cantidad);
             double precio = producto.getPrecio();
-            if (diferida && item.getPrecioUnitario() != null) {
+            if (montoLibre) {
+                // El precio lo fija el cajero (única excepción a "manda el precio del servidor")
+                Double indicado = item.getPrecioUnitario();
+                if (indicado == null || Double.isNaN(indicado) || Double.isInfinite(indicado)
+                        || indicado < 1 || indicado > 99_999_999d) {
+                    throw new NegocioException("Indica un monto válido (entre $1 y $99.999.999) para el producto sin registrar.");
+                }
+                precio = Math.round(indicado);
+                String codigoSinRegistrar = item.getCodigoNoRegistrado() == null ? "" : item.getCodigoNoRegistrado().trim();
+                if (!codigoSinRegistrar.isEmpty() && codigoSinRegistrar.matches("[A-Za-z0-9._\\-/]{1,50}")) {
+                    sinRegistrar.putIfAbsent(codigoSinRegistrar, precio);
+                }
+            } else if (diferida && item.getPrecioUnitario() != null) {
                 double local = item.getPrecioUnitario();
                 if (Double.isNaN(local) || Double.isInfinite(local) || local <= 0 || local > 100_000_000d) {
                     throw new NegocioException("Hay un precio inválido en una venta guardada sin conexión.");
@@ -290,6 +311,18 @@ public class VentaService {
         }
 
         ventaRepository.save(venta);
+
+        // Aviso al administrador por cada código sin registrar que se cobró solo por monto
+        for (Map.Entry<String, Double> e : sinRegistrar.entrySet()) {
+            com.posbarlacteo.PosBarLacteo.model.AvisoProducto aviso = new com.posbarlacteo.PosBarLacteo.model.AvisoProducto();
+            aviso.setEmpresaId(p.empresaId());
+            aviso.setSucursalId(usuario.getSucursal().getId());
+            aviso.setVentaId(venta.getId());
+            aviso.setCodigoBarras(e.getKey());
+            aviso.setMonto(e.getValue());
+            aviso.setCajero(p.usuario());
+            avisoRepository.save(aviso);
+        }
 
         // Stock de la sucursal de la venta, atómico y con historial; si no alcanza (y la empresa no permite
         // stock negativo) lanza NegocioException y TODA la venta se revierte.

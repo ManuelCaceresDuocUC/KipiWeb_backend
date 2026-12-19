@@ -12,4 +12,7 @@ public class ItemVenta {
      * donde el cobro ya ocurrió a ese precio. En una venta normal se ignora: manda el precio del servidor.
      */
     private Double precioUnitario;
+
+    /** Solo para el producto "Venta sin registrar": el código escaneado que no está registrado (genera el aviso). */
+    private String codigoNoRegistrado;
 }

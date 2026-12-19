@@ -74,6 +74,13 @@ public class Producto {
     @Column(name = "activo")
     private Boolean activo = true;
 
+    /**
+     * Producto interno "Venta sin registrar": el cajero fija el precio en cada venta y no controla stock.
+     * Uno por empresa; no se muestra en inventario ni en la lista de caja.
+     */
+    @Column(name = "monto_libre")
+    private Boolean montoLibre = false;
+
     @JsonIgnore 
     @ManyToOne
     @JoinColumn(name = "venta_id")
