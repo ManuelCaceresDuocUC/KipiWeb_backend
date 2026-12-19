@@ -23,6 +23,7 @@ import com.posbarlacteo.PosBarLacteo.security.AuthPrincipal;
 import com.posbarlacteo.PosBarLacteo.security.SecurityUtils;
 import com.posbarlacteo.PosBarLacteo.service.DteService;
 import com.posbarlacteo.PosBarLacteo.service.FiadoCorreoService;
+import com.posbarlacteo.PosBarLacteo.service.MontoLibreService;
 import com.posbarlacteo.PosBarLacteo.util.PdfUnionUtil;
 import com.posbarlacteo.PosBarLacteo.service.ValeCreditoPdfService;
 import com.posbarlacteo.PosBarLacteo.service.VentaService;
@@ -38,13 +39,21 @@ public class PagoController {
     private final DteService dteService;
     private final ValeCreditoPdfService valeService;
     private final FiadoCorreoService fiadoCorreo;
+    private final MontoLibreService montoLibre;
 
     public PagoController(VentaService ventaService, DteService dteService, ValeCreditoPdfService valeService,
-                          FiadoCorreoService fiadoCorreo) {
+                          FiadoCorreoService fiadoCorreo, MontoLibreService montoLibre) {
+        this.montoLibre = montoLibre;
         this.ventaService = ventaService;
         this.dteService = dteService;
         this.valeService = valeService;
         this.fiadoCorreo = fiadoCorreo;
+    }
+
+    /** Id del producto interno "Venta sin registrar" de la empresa (lo crea la primera vez). Para cobrar solo un monto. */
+    @PostMapping("/monto-libre")
+    public java.util.Map<String, Object> productoMontoLibre() {
+        return java.util.Map.of("productoId", montoLibre.productoId(com.posbarlacteo.PosBarLacteo.security.SecurityUtils.actual().empresaId()));
     }
 
     /** Endpoint principal: una o varias formas de pago (request.pagos) que deben sumar el total. */
