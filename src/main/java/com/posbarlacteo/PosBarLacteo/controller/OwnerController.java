@@ -11,6 +11,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import org.springframework.web.multipart.MultipartFile;
+
+import com.posbarlacteo.PosBarLacteo.service.CatalogoService;
 import com.posbarlacteo.PosBarLacteo.service.ErroresRecientes;
 import com.posbarlacteo.PosBarLacteo.service.OwnerPanelService;
 import com.posbarlacteo.PosBarLacteo.service.SaludServidorService;
@@ -22,10 +25,18 @@ public class OwnerController {
 
     private final OwnerPanelService panel;
     private final SaludServidorService salud;
+    private final CatalogoService catalogo;
 
-    public OwnerController(OwnerPanelService panel, SaludServidorService salud) {
+    public OwnerController(OwnerPanelService panel, SaludServidorService salud, CatalogoService catalogo) {
         this.panel = panel;
         this.salud = salud;
+        this.catalogo = catalogo;
+    }
+
+    /** Carga el catálogo global desde el TSV generado por scripts/filtrar_off_chile.py (codigo, nombre, marca, cantidad, categoria). */
+    @PostMapping("/catalogo/importar")
+    public Map<String, Object> importarCatalogo(@RequestParam("archivo") MultipartFile archivo) throws java.io.IOException {
+        return catalogo.importarTsv(archivo.getInputStream());
     }
 
     /** Estado en vivo del servidor: liviano, pensado para consultarse cada ~20 s. */

@@ -36,6 +36,9 @@ public interface ProductoRepository extends JpaRepository<Producto, Long> {
                  + "AND codigo_barras REGEXP '^29[0-9]{11}$'", nativeQuery = true)
     String maxCodigoInterno(@Param("empresaId") Long empresaId);
 
+    /** Productos de la empresa (activos o no) con alguno de esos códigos: sirve para cruzar con el catálogo global. */
+    List<Producto> findByEmpresaIdAndCodigoBarrasIn(Long empresaId, java.util.Collection<String> codigos);
+
     List<Producto> findByEmpresaIdAndActivoTrueAndDescripcionIgnoreCase(Long empresaId, String descripcion);
 
     /** Productos activos sin código (y, si se pide, con código provisional PROV-...). */

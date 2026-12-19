@@ -76,7 +76,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/clientes/*/anonimizar").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/clientes/reiniciar-creditos").hasRole("ADMIN")
                 // Catálogo: lectura para todos; alta/edición/baja solo administrador
-                .requestMatchers(HttpMethod.POST, "/api/productos/**", "/api/categorias/**", "/api/recetas/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/productos/**", "/api/categorias/**", "/api/recetas/**", "/api/catalogo/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/productos/**", "/api/categorias/**", "/api/recetas/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.PATCH, "/api/productos/**", "/api/categorias/**", "/api/recetas/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/api/productos/**", "/api/categorias/**", "/api/recetas/**").hasRole("ADMIN")
