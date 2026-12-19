@@ -78,6 +78,10 @@ public class Producto {
      * Producto interno "Venta sin registrar": el cajero fija el precio en cada venta y no controla stock.
      * Uno por empresa; no se muestra en inventario ni en la lista de caja.
      */
+    /** true = la foto del producto está guardada en el catálogo compartido (GET /api/catalogo/imagen/{codigoBarras}). */
+    @Column(name = "imagen_catalogo")
+    private Boolean imagenCatalogo = false;
+
     @Column(name = "monto_libre")
     private Boolean montoLibre = false;
 

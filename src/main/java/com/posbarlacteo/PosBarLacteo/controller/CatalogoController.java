@@ -40,6 +40,18 @@ public class CatalogoController {
         return servicio.buscar(SecurityUtils.actual(), q);
     }
 
+    /** Foto guardada del producto (pública, con caché larga: es un dato de referencia, no de una empresa). */
+    @GetMapping("/imagen/{codigo}")
+    public org.springframework.http.ResponseEntity<byte[]> imagen(@PathVariable String codigo) {
+        return servicio.imagen(codigo)
+                .map(i -> org.springframework.http.ResponseEntity.ok()
+                        .contentType(org.springframework.http.MediaType.parseMediaType(i.getTipo()))
+                        .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofDays(30)).cachePublic())
+                        .header("X-Content-Type-Options", "nosniff")
+                        .body(i.getDatos()))
+                .orElseGet(() -> org.springframework.http.ResponseEntity.notFound().build());
+    }
+
     /** Agrega a mi inventario un producto del catálogo con MI precio (solo ADMIN). Body: codigo, precio, costo?, stock?, categoria?, descripcion?. */
     @PostMapping("/agregar")
     public Map<String, Object> agregar(@RequestBody Map<String, Object> cuerpo) {

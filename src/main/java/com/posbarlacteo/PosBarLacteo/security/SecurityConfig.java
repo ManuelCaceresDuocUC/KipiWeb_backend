@@ -60,6 +60,8 @@ public class SecurityConfig {
 
                 // 2. Públicos: login y registro/retorno de pago
                 .requestMatchers("/api/usuarios/login", "/api/auth/**").permitAll()
+                // Fotos del catálogo: datos públicos de referencia; se piden desde etiquetas <img> (sin cabecera de sesión)
+                .requestMatchers(HttpMethod.GET, "/api/catalogo/imagen/*").permitAll()
 
                 // 3. Solo administradores
                 .requestMatchers("/api/admin/**", "/api/dte/**", "/api/inventario/**", "/api/reportes/**", "/api/exportar/**", "/api/proveedores/**", "/api/compras/**", "/api/sugerencias/**", "/api/avisos-productos/**").hasRole("ADMIN")

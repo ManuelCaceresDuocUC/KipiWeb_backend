@@ -58,6 +58,7 @@ public class CatalogoService {
             "https://world.openfoodfacts.org/api/v2/product/%s.json?fields=code,product_name,product_name_es,generic_name,brands,quantity,categories,image_front_small_url,image_small_url";
 
     private final CatalogoGlobalRepository catalogo;
+    private final com.posbarlacteo.PosBarLacteo.repository.CatalogoImagenRepository imagenes;
     private final ProductoRepository productos;
     private final ProductoImportService importService;
     private final ObjectMapper json = new ObjectMapper();
@@ -67,11 +68,13 @@ public class CatalogoService {
     /** Códigos que Open Food Facts no conoce: evita volver a preguntar en cada escaneo. */
     private final Map<String, Long> noEncontrados = new ConcurrentHashMap<>();
 
-    public CatalogoService(CatalogoGlobalRepository catalogo, ProductoRepository productos,
+    public CatalogoService(CatalogoGlobalRepository catalogo, com.posbarlacteo.PosBarLacteo.repository.CatalogoImagenRepository imagenes,
+                           ProductoRepository productos,
                            ProductoImportService importService,
                            @Value("${app.catalogo.off-habilitado:true}") boolean consultarOff,
                            @Value("${app.catalogo.user-agent:KIPIPOS/1.0 (https://www.kipipos.cl)}") String userAgent) {
         this.catalogo = catalogo;
+        this.imagenes = imagenes;
         this.productos = productos;
         this.importService = importService;
         this.consultarOff = consultarOff;
@@ -196,6 +199,9 @@ public class CatalogoService {
             descripcion = descripcionSugerida(ref);
         }
 
+        // Copia de la foto (una por código, compartida): si falla, el producto se agrega igual, sin foto
+        final boolean conFoto = copiarImagen(codigo);
+
         Fila f = new Fila();
         f.setFila(1);
         f.setCodigoBarras(codigo);
@@ -214,7 +220,53 @@ public class CatalogoService {
         List<Map<String, Object>> filas = (List<Map<String, Object>>) res.get("filas");
         Map<String, Object> fila = filas.get(0);
         if ("ERROR".equals(fila.get("estado"))) throw new NegocioException(String.valueOf(fila.get("mensaje")));
-        return Map.of("estado", fila.get("estado"), "mensaje", fila.get("mensaje"), "codigo", fila.get("codigo"));
+        if (conFoto) {
+            productos.findByCodigoBarrasAndEmpresaId(codigo, p.empresaId()).ifPresent(pr -> {
+                pr.setImagenCatalogo(true);
+                productos.save(pr);
+            });
+        }
+        return Map.of("estado", fila.get("estado"), "mensaje", fila.get("mensaje"), "codigo", fila.get("codigo"),
+                "imagen", conFoto);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Fotos: copia propia (una por código) servida sin sesión
+    // ------------------------------------------------------------------------------------------
+
+    private static final int MAX_BYTES_IMAGEN = 300 * 1024;
+
+    /** Foto guardada para ese código (para servirla), si existe. */
+    public Optional<com.posbarlacteo.PosBarLacteo.model.CatalogoImagen> imagen(String codigo) {
+        String c = limpiarCodigo(codigo);
+        return c.matches("\\d{8,14}") ? imagenes.findById(c) : Optional.empty();
+    }
+
+    /** Guarda la foto del catálogo si aún no está. Devuelve true si el código queda con foto guardada. */
+    boolean copiarImagen(String codigo) {
+        try {
+            if (imagenes.existsById(codigo)) return true;
+            String url = catalogo.findById(codigo).map(CatalogoGlobal::getImagenUrl).map(CatalogoService::imagenValida).orElse(null);
+            if (url == null) return false;
+            HttpHeaders h = new HttpHeaders();
+            h.set(HttpHeaders.USER_AGENT, userAgent);
+            var resp = http.exchange(url, HttpMethod.GET, new HttpEntity<>(h), byte[].class);
+            byte[] datos = resp.getBody();
+            String tipo = resp.getHeaders().getContentType() == null ? "" : resp.getHeaders().getContentType().toString().toLowerCase(Locale.ROOT);
+            if (datos == null || datos.length == 0 || datos.length > MAX_BYTES_IMAGEN
+                    || !(tipo.startsWith("image/jpeg") || tipo.startsWith("image/png") || tipo.startsWith("image/webp"))) {
+                return false;
+            }
+            com.posbarlacteo.PosBarLacteo.model.CatalogoImagen img = new com.posbarlacteo.PosBarLacteo.model.CatalogoImagen();
+            img.setCodigoBarras(codigo);
+            img.setTipo(tipo.split(";")[0].trim());
+            img.setDatos(datos);
+            imagenes.save(img);
+            return true;
+        } catch (Exception e) {
+            log.warn("No se pudo copiar la foto de {}: {}", codigo, e.getMessage());
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------------------------------
