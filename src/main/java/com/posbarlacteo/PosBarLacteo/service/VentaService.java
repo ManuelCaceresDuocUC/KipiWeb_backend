@@ -66,6 +66,7 @@ public class VentaService {
     private final AuditoriaService auditoria;
     private final PagoVentaRepository pagoVentaRepository;
     private final com.posbarlacteo.PosBarLacteo.repository.AvisoProductoRepository avisoRepository;
+    private final AvisoProductoCorreoService avisoCorreo;
 
     public VentaService(ProductoRepository productoRepository, RecetaRepository recetaRepository,
                         VentaRepository ventaRepository, TurnoCajaRepository turnoCajaRepository,
@@ -74,7 +75,8 @@ public class VentaService {
                         MovimientoCajaRepository movimientoCajaRepository,
                         InventarioService inventarioService, AuditoriaService auditoria,
                         PagoVentaRepository pagoVentaRepository,
-                        com.posbarlacteo.PosBarLacteo.repository.AvisoProductoRepository avisoRepository) {
+                        com.posbarlacteo.PosBarLacteo.repository.AvisoProductoRepository avisoRepository,
+                        AvisoProductoCorreoService avisoCorreo) {
         this.productoRepository = productoRepository;
         this.recetaRepository = recetaRepository;
         this.ventaRepository = ventaRepository;
@@ -87,6 +89,7 @@ public class VentaService {
         this.auditoria = auditoria;
         this.pagoVentaRepository = pagoVentaRepository;
         this.avisoRepository = avisoRepository;
+        this.avisoCorreo = avisoCorreo;
     }
 
     /** Venta ya registrada con esa clave (reintento del mismo cobro), si existe. */
@@ -322,6 +325,22 @@ public class VentaService {
             aviso.setMonto(e.getValue());
             aviso.setCajero(p.usuario());
             avisoRepository.save(aviso);
+        }
+        if (!sinRegistrar.isEmpty()) {
+            // El correo sale solo si la venta se confirma (después del commit), y nunca la retrasa ni la rompe
+            final Long empresaIdAviso = p.empresaId();
+            final String empresaNombre = usuario.getEmpresa().getRazonSocial();
+            final String sucursalNombre = usuario.getSucursal().getNombre();
+            final String cajeroNombre = p.usuario();
+            final Long ventaIdAviso = venta.getId();
+            final Map<String, Double> codigosAviso = new java.util.LinkedHashMap<>(sinRegistrar);
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        avisoCorreo.enviarAsync(empresaIdAviso, empresaNombre, sucursalNombre, cajeroNombre, ventaIdAviso, codigosAviso);
+                    }
+                });
         }
 
         // Stock de la sucursal de la venta, atómico y con historial; si no alcanza (y la empresa no permite
