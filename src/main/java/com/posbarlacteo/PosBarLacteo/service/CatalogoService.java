@@ -55,7 +55,7 @@ public class CatalogoService {
     private static final int MAX_RESULTADOS = 20;
     private static final long CACHE_NEGATIVA_MS = 6L * 60 * 60 * 1000;
     private static final String URL_OFF =
-            "https://world.openfoodfacts.org/api/v2/product/%s.json?fields=code,product_name,product_name_es,generic_name,brands,quantity,categories";
+            "https://world.openfoodfacts.org/api/v2/product/%s.json?fields=code,product_name,product_name_es,generic_name,brands,quantity,categories,image_front_small_url,image_small_url";
 
     private final CatalogoGlobalRepository catalogo;
     private final ProductoRepository productos;
@@ -141,6 +141,7 @@ public class CatalogoService {
             c.put("cantidad", ref.getCantidad());
             c.put("categoria", ref.getCategoria());
             c.put("fuente", ref.getFuente());
+            c.put("imagenUrl", ref.getImagenUrl());
             c.put("descripcionSugerida", descripcionSugerida(ref));
             m.put("catalogo", c);
         } else {
@@ -253,6 +254,7 @@ public class CatalogoService {
             c.setMarca(recortar(pr.path("brands").asText(""), 120));
             c.setCantidad(recortar(pr.path("quantity").asText(""), 60));
             c.setCategoria(recortar(pr.path("categories").asText(""), 255));
+            c.setImagenUrl(imagenValida(primero(pr.path("image_front_small_url").asText(""), pr.path("image_small_url").asText(""))));
             c.setFuente(CatalogoGlobal.FUENTE_OFF);
             return c;
         } catch (Exception e) {
@@ -279,7 +281,7 @@ public class CatalogoService {
             if (linea == null) throw new NegocioException("El archivo está vacío.");
             List<String> cab = List.of(linea.replace("\uFEFF", "").toLowerCase(Locale.ROOT).split("\t", -1));
             int iCod = cab.indexOf("codigo"), iNom = cab.indexOf("nombre"), iMar = cab.indexOf("marca"),
-                iCan = cab.indexOf("cantidad"), iCat = cab.indexOf("categoria");
+                iCan = cab.indexOf("cantidad"), iCat = cab.indexOf("categoria"), iImg = cab.indexOf("imagen");
             if (iCod < 0 || iNom < 0) throw new NegocioException("El encabezado debe incluir al menos: codigo, nombre.");
             while ((linea = r.readLine()) != null) {
                 String[] c = linea.split("\t", -1);
@@ -295,6 +297,8 @@ public class CatalogoService {
                 e.setMarca(recortar(celda(c, iMar), 120));
                 e.setCantidad(recortar(celda(c, iCan), 60));
                 e.setCategoria(recortar(celda(c, iCat), 255));
+                // Si el archivo no trae la columna "imagen" no se pisa la foto que ya había
+                if (iImg >= 0) e.setImagenUrl(imagenValida(celda(c, iImg)));
                 e.setFuente(CatalogoGlobal.FUENTE_OFF);
                 e.setActualizado(LocalDateTime.now());
                 lote.add(e);
@@ -313,6 +317,15 @@ public class CatalogoService {
     /** GTIN-8/12/13/14 (solo dígitos). Los códigos internos de KIPI (EAN-13 que empieza con 29) no son del catálogo. */
     static boolean esGtin(String c) {
         return c != null && c.matches("\\d{8}|\\d{12,14}") && !(c.length() == 13 && c.startsWith("29"));
+    }
+
+    /** Solo fotos servidas por los proyectos Open Food Facts / Beauty / Pet Food / Products (https); si no, null. */
+    private static final java.util.regex.Pattern IMAGEN_OK = java.util.regex.Pattern.compile(
+            "^https://[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(openfoodfacts|openbeautyfacts|openpetfoodfacts|openproductsfacts)\\.org/\\S{1,400}$");
+
+    static String imagenValida(String url) {
+        String u = url == null ? "" : url.trim();
+        return IMAGEN_OK.matcher(u).matches() ? u : null;
     }
 
     private static String limpiarCodigo(String c) {
