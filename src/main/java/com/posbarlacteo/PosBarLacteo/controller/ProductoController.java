@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.posbarlacteo.PosBarLacteo.dto.ImportarProductosRequest;
 import com.posbarlacteo.PosBarLacteo.dto.RecetaRequestDTO;
 import com.posbarlacteo.PosBarLacteo.exception.ConflictoException;
 import com.posbarlacteo.PosBarLacteo.exception.NegocioException;
@@ -68,12 +67,6 @@ public class ProductoController {
         this.inventarioService = inventarioService;
         this.codigoInterno = codigoInterno;
         this.importService = importService;
-    }
-
-    /** Carga masiva desde Excel/CSV (solo ADMIN). Con soloValidar=true devuelve la vista previa sin guardar. */
-    @PostMapping("/importar")
-    public java.util.Map<String, Object> importar(@RequestBody ImportarProductosRequest request) {
-        return importService.importar(SecurityUtils.actual(), request);
     }
 
     /** Asigna código interno (EAN-13) a los productos sin código. Body opcional: {"incluirProvisionales": true}. */

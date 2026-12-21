@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import lombok.Data;
 
-/** Carga masiva de productos (hasta 500 filas por envío; el frontend divide archivos grandes). */
+/** Filas de carga de productos que usa el servicio de importación (hoy: agregar productos desde el catálogo global). */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ImportarProductosRequest {
