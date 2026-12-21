@@ -22,6 +22,8 @@ public class CatalogoGlobal {
 
     /** Origen de los datos: OFF = Open Food Facts (ODbL; exige atribución). */
     public static final String FUENTE_OFF = "OFF";
+    /** Dato propio de KIPIPOS: viene de una propuesta aprobada o de una edición del dueño. Las cargas masivas no lo pisan. */
+    public static final String FUENTE_KIPI = "KIPI";
 
     @Id
     @Column(name = "codigo_barras", length = 60)

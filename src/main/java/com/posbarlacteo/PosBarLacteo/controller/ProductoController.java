@@ -35,6 +35,7 @@ import com.posbarlacteo.PosBarLacteo.security.SecurityUtils;
 import com.posbarlacteo.PosBarLacteo.service.CodigoInternoService;
 import com.posbarlacteo.PosBarLacteo.service.InventarioService;
 import com.posbarlacteo.PosBarLacteo.service.ProductoImportService;
+import com.posbarlacteo.PosBarLacteo.service.PropuestaCatalogoService;
 
 /**
  * Catálogo por empresa. Lectura: cualquier usuario autenticado. Escritura: solo ADMIN (SecurityConfig).
@@ -53,11 +54,13 @@ public class ProductoController {
     private final InventarioService inventarioService;
     private final CodigoInternoService codigoInterno;
     private final ProductoImportService importService;
+    private final PropuestaCatalogoService propuestasCatalogo;
 
     public ProductoController(ProductoRepository productoRepository, RecetaRepository recetaRepository,
                               CategoriaRepository categoriaRepository, EmpresaRepository empresaRepository,
                               InventarioService inventarioService, CodigoInternoService codigoInterno,
-                              ProductoImportService importService) {
+                              ProductoImportService importService, PropuestaCatalogoService propuestasCatalogo) {
+        this.propuestasCatalogo = propuestasCatalogo;
         this.productoRepository = productoRepository;
         this.recetaRepository = recetaRepository;
         this.categoriaRepository = categoriaRepository;
@@ -187,6 +190,9 @@ public class ProductoController {
         body.setStock(null);
         Producto guardado = productoRepository.save(body);
         inventarioService.cargarStockInicial(p, guardado, stockInicial);
+        // Los códigos internos (prefijo 29) y los inválidos se descartan solos dentro del servicio
+        propuestasCatalogo.registrar(p.empresaId(), guardado.getCodigoBarras(), guardado.getDescripcion(),
+                guardado.getCategoria() == null ? null : guardado.getCategoria().getNombre());
         completarStock(List.of(guardado), p, null);
         return guardado;
     }
