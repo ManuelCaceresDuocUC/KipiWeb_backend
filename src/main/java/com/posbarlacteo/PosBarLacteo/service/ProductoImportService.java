@@ -82,6 +82,11 @@ public class ProductoImportService {
                 .orElseThrow(() -> new RecursoNoEncontradoException("Empresa no encontrada."));
         cx.contadorCodigo = codigos.ultimoNumero(p.empresaId());
 
+        // El stock se carga en la sucursal del usuario. Si no tiene una, se avisa antes de empezar: un error dentro de
+        // InventarioService marcaría toda la transacción para deshacer y el envío completo fallaría con un 500.
+        boolean traeStock = req.getFilas().stream().anyMatch(f -> f.getStock() != null && f.getStock() > 0);
+        if (traeStock) inventario.resolverSucursal(p, null);
+
         int creados = 0, actualizados = 0, omitidos = 0, errores = 0;
         List<Map<String, Object>> resultados = new ArrayList<>();
         int indice = 0;
