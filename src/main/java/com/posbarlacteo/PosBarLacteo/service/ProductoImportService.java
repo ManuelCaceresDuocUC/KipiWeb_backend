@@ -28,7 +28,7 @@ import com.posbarlacteo.PosBarLacteo.repository.ProductoRepository;
 import com.posbarlacteo.PosBarLacteo.security.AuthPrincipal;
 
 /**
- * Carga masiva de productos desde un archivo (Excel/CSV que el navegador ya convirtió en filas) y asignación de
+ * Alta de productos por filas (la usa el catálogo global al agregar un producto al inventario) y asignación de
  * códigos internos. Cada fila se valida por separado: una fila con error se informa y se omite, el resto se guarda.
  */
 @Service
