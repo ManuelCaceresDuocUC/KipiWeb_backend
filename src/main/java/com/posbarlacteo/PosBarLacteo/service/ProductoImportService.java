@@ -61,6 +61,8 @@ public class ProductoImportService {
     private static final class Contexto {
         long contadorCodigo;
         final Set<String> codigosVistos = new HashSet<>();
+        /** Nombres de filas sin código: sin código, el nombre es lo único que identifica al producto. */
+        final Set<String> nombresSinCodigo = new HashSet<>();
         final Map<String, Categoria> categorias = new HashMap<>();
         Empresa empresa;
         AuthPrincipal p;
@@ -145,6 +147,12 @@ public class ProductoImportService {
         if (codigo.matches(".*\\s.*")) throw new NegocioException("El código de barras no puede llevar espacios.");
         if (!codigo.isEmpty() && !cx.codigosVistos.add(codigo.toLowerCase(Locale.ROOT))) {
             throw new NegocioException("El código " + codigo + " está repetido en el archivo.");
+        }
+
+        // Sin código, el nombre identifica el producto: dos filas con el mismo nombre se pisarían entre sí
+        if (codigo.isEmpty() && !cx.nombresSinCodigo.add(claveNombre(descripcion))) {
+            throw new NegocioException("El nombre \"" + descripcion + "\" está repetido en el archivo y no trae código de barras: "
+                    + "no se puede saber si son el mismo producto. Cambia el nombre (por ejemplo agrega el tamaño) o deja una sola fila.");
         }
 
         String unidad = normalizarUnidad(f.getUnidadMedida());
@@ -356,6 +364,12 @@ public class ProductoImportService {
             throw new NegocioException(campo + " no es válido.");
         }
         return Math.round(v * 1000d) / 1000d;
+    }
+
+    /** Nombre sin tildes, en minúsculas y sin espacios de más: "Leche  ENTERA" y "leche entera" son lo mismo. */
+    private static String claveNombre(String s) {
+        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).trim();
     }
 
     private static String limpiar(String s) {
