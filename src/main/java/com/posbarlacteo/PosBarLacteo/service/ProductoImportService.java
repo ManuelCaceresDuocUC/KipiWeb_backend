@@ -43,9 +43,12 @@ public class ProductoImportService {
     private final InventarioService inventario;
     private final CodigoInternoService codigos;
     private final AuditoriaService auditoria;
+    private final PropuestaCatalogoService propuestasCatalogo;
 
     public ProductoImportService(ProductoRepository productos, CategoriaRepository categorias, EmpresaRepository empresas,
-                                 InventarioService inventario, CodigoInternoService codigos, AuditoriaService auditoria) {
+                                 InventarioService inventario, CodigoInternoService codigos, AuditoriaService auditoria,
+                                 PropuestaCatalogoService propuestasCatalogo) {
+        this.propuestasCatalogo = propuestasCatalogo;
         this.productos = productos;
         this.categorias = categorias;
         this.empresas = empresas;
@@ -186,6 +189,7 @@ public class ProductoImportService {
         String codigoFinal = codigo.isEmpty() ? nuevoCodigoInterno(cx) : codigo;
         nuevo.setCodigoBarras(codigoFinal);
         Producto guardado = productos.save(nuevo);
+        if (!codigo.isEmpty()) propuestasCatalogo.registrar(empresaId, codigoFinal, descripcion, nombreCategoria);
         if (stock != null && stock > 0) {
             inventario.cargarStockInicial(cx.p, guardado, stock);
         }

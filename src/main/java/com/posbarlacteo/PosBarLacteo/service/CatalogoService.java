@@ -317,6 +317,82 @@ public class CatalogoService {
     }
 
     // ------------------------------------------------------------------------------------------
+    // Administración del catálogo (panel del dueño)
+    // ------------------------------------------------------------------------------------------
+
+    /** Olvida que Open Food Facts no conocía este código (por ejemplo, tras aprobarlo en el catálogo propio). */
+    public void olvidarNoEncontrado(String codigo) {
+        noEncontrados.remove(limpiarCodigo(codigo));
+    }
+
+    public Map<String, Object> adminBuscar(String consulta) {
+        String q = consulta == null ? "" : consulta.trim();
+        List<CatalogoGlobal> res;
+        if (q.length() < 2) res = List.of();
+        else if (q.matches("\\d+")) res = catalogo.findByCodigoBarrasStartingWith(q, PageRequest.of(0, 30));
+        else res = catalogo.buscar(q, PageRequest.of(0, 30));
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CatalogoGlobal c : res) items.add(adminVista(c));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("total", catalogo.count());
+        m.put("items", items);
+        return m;
+    }
+
+    @Transactional
+    public Map<String, Object> adminEditar(String codigoCrudo, Map<String, Object> cuerpo) {
+        CatalogoGlobal c = catalogo.findById(limpiarCodigo(codigoCrudo))
+                .orElseThrow(() -> new com.posbarlacteo.PosBarLacteo.exception.RecursoNoEncontradoException("No existe ese producto en el catálogo."));
+        String nombre = recortar(texto(cuerpo.get("nombre")), 255);
+        if (nombre.length() < 2) throw new NegocioException("El nombre es obligatorio.");
+        c.setNombre(nombre);
+        c.setMarca(vacioANulo(recortar(texto(cuerpo.get("marca")), 120)));
+        c.setCantidad(vacioANulo(recortar(texto(cuerpo.get("cantidad")), 60)));
+        c.setCategoria(vacioANulo(recortar(texto(cuerpo.get("categoria")), 255)));
+        if (cuerpo.containsKey("imagenUrl")) {
+            String pedida = texto(cuerpo.get("imagenUrl")).trim();
+            String valida = pedida.isEmpty() ? null : imagenValida(pedida);
+            if (!pedida.isEmpty() && valida == null) {
+                throw new NegocioException("La foto debe ser una dirección https de Open Food Facts, Beauty, Pet Food o Products.");
+            }
+            if (!java.util.Objects.equals(valida, c.getImagenUrl())) {
+                c.setImagenUrl(valida);
+                imagenes.deleteById(c.getCodigoBarras()); // la copia guardada era de la foto anterior
+            }
+        }
+        c.setFuente(CatalogoGlobal.FUENTE_KIPI); // una edición propia no la pisa la próxima carga masiva
+        c.setActualizado(LocalDateTime.now());
+        return adminVista(catalogo.save(c));
+    }
+
+    @Transactional
+    public Map<String, Object> adminEliminar(String codigoCrudo) {
+        String codigo = limpiarCodigo(codigoCrudo);
+        if (!catalogo.existsById(codigo)) throw new com.posbarlacteo.PosBarLacteo.exception.RecursoNoEncontradoException("No existe ese producto en el catálogo.");
+        catalogo.deleteById(codigo);
+        imagenes.deleteById(codigo);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("eliminado", codigo);
+        return m;
+    }
+
+    private Map<String, Object> adminVista(CatalogoGlobal c) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("codigo", c.getCodigoBarras());
+        m.put("nombre", c.getNombre());
+        m.put("marca", c.getMarca());
+        m.put("cantidad", c.getCantidad());
+        m.put("categoria", c.getCategoria());
+        m.put("imagenUrl", c.getImagenUrl());
+        m.put("fuente", c.getFuente());
+        m.put("actualizado", c.getActualizado());
+        m.put("conFotoGuardada", imagenes.existsById(c.getCodigoBarras()));
+        return m;
+    }
+
+    private static String vacioANulo(String s) { return s == null || s.isBlank() ? null : s; }
+
+    // ------------------------------------------------------------------------------------------
     // Carga masiva (la hace el dueño de KIPIPOS con el archivo filtrado por scripts/filtrar_off_chile.py)
     // ------------------------------------------------------------------------------------------
 
