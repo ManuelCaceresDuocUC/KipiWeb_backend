@@ -171,7 +171,7 @@ public class DteService {
                 return new Emision("NO_APLICA", null, null, null);
             }
             return emitir(DocumentoTributario.BOLETA, p.empresaId(), idDocumentoAbono(movimientoId), p.usuario(),
-                    solicitudAbono(movimientoId, monto, nombreCliente), config, null, false);
+                    solicitudAbono(movimientoId, monto, LocalDate.now()), config, null, false);
         } catch (RuntimeException e) {
             log.error("No se pudo preparar la boleta del abono {}: {}", movimientoId, e.getMessage(), e);
             return new Emision(DocumentoTributario.PENDIENTE, null,
@@ -179,11 +179,11 @@ public class DteService {
         }
     }
 
-    private SolicitudDte solicitudAbono(Long movimientoId, double monto, String nombreCliente) {
+    private SolicitudDte solicitudAbono(Long movimientoId, double monto, LocalDate fecha) {
         long total = Math.round(monto);
         String detalle = "Pago de cuenta (abono a deuda)";
         List<LineaDte> lineas = List.of(new LineaDte(detalle, 1.0, total, total));
-        return new SolicitudDte(idDocumentoAbono(movimientoId), LocalDate.now(), total, lineas, null, null, null);
+        return new SolicitudDte(idDocumentoAbono(movimientoId), fecha, total, lineas, null, null, null);
     }
 
     private Emision reintentarBoletaAbono(AuthPrincipal p, Long idDocumento, boolean forzar) {
@@ -207,7 +207,7 @@ public class DteService {
             errorConfig = "No se pudo leer la configuración de facturación (revisa DTE_ENCRYPTION_KEY en el servidor).";
         }
         return emitir(DocumentoTributario.BOLETA, p.empresaId(), idDocumento, p.usuario(),
-                solicitudAbono(movId, Math.abs(mov.getMonto()), null), config, errorConfig, forzar);
+                solicitudAbono(movId, Math.abs(mov.getMonto()), fechaDe(null, mov.getFechaHora())), config, errorConfig, forzar);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -516,7 +516,15 @@ public class DteService {
             }
         }
         long total = Math.round(venta.getTotal() != null ? venta.getTotal() : 0.0);
-        return new SolicitudDte(venta.getId(), LocalDate.now(), total, lineas, folioRef, fechaRef, razon);
+        // La boleta lleva la fecha de la venta, aunque se emita o reintente otro día. La nota de crédito, la de hoy.
+        LocalDate fecha = folioRef == null ? fechaDe(venta.getOcurridaEn(), venta.getFechaHora()) : LocalDate.now();
+        return new SolicitudDte(venta.getId(), fecha, total, lineas, folioRef, fechaRef, razon);
+    }
+
+    /** Día en que ocurrió la operación; hoy si no quedó registrado. */
+    private static LocalDate fechaDe(LocalDateTime ocurrida, LocalDateTime registrada) {
+        LocalDateTime f = ocurrida != null ? ocurrida : registrada;
+        return f != null ? f.toLocalDate() : LocalDate.now();
     }
 
     private static String recortar(String s) {
